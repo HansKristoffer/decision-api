@@ -43,6 +43,9 @@ try {
 		const fake = fakeDecide(() => ({ refund: 0.9 }))
 		const cases = [{ name: 'one', state: '', questions: { refund: { type: 'noul', instructions: 'Refund?' } }, expected: { refund: true } }]
 		if (!report(await runCases({ decide: fake, cases })).ok) process.exit(1)
+		const { createExtractApi } = await import(${JSON.stringify(pkg.name + '/extract')})
+		const extract = createExtractApi({ keys: { cloudflare: { apiToken: 'token', accountId: 'account' } } })
+		if (JSON.stringify(await extract({ state: '', fields: {} })) !== '{}') process.exit(1)
 	`], { cwd: temporary, stdio: 'inherit', timeout: 30_000 })
 
 	// The types are the product: a strict Node consumer must resolve them and
@@ -58,6 +61,11 @@ try {
 		import { runCases } from ${JSON.stringify(pkg.name + '/eval')}
 		const fake = fakeDecide<typeof decide>(() => null)
 		await runCases({ decide: fake, cases: [] })
+		import { createExtractApi } from ${JSON.stringify(pkg.name + '/extract')}
+		const extract = createExtractApi({ keys: { cloudflare: { apiToken: 'token', accountId: 'account' } } })
+		const fields = await extract({ state: '', fields: { total: { type: 'number' }, kind: { type: 'enum', enum: ['a', 'b'] } } })
+		const total: number | null | undefined = fields?.total.value
+		const kind: 'a' | 'b' | null | undefined = fields?.kind.value
 		// @ts-expect-error jev needs a TypeSafe key
 		createDecisionApi({ keys: { openai: 'key' }, defaultModel: 'jev' })
 	`)
