@@ -1,7 +1,7 @@
 {
 	"name": "decision-api",
 	"version": "2.1.1",
-	"description": "One typed client for decision models (TypeSafe Jev, Cloudflare Clef, OpenAI gpt-6-luna, Google gemini-decision-1, OpenRouter models such as Microsoft-Decision-1) that answer questions with calibrated probabilities",
+	"description": "One typed client for decision models (TypeSafe Jev, Cloudflare Clef, OpenAI gpt-6-luna, Google gemini-decision-1, OpenRouter models such as Microsoft-Decision-1) that answer questions with calibrated probabilities, plus typed extraction with Cloudflare Clairic Flash",
 	"license": "MIT",
 	"author": "Kristoffer Hansen",
 	"repository": {
@@ -27,6 +27,10 @@
 			"types": "./dist/eval.d.ts",
 			"default": "./dist/eval.js"
 		},
+		"./extract": {
+			"types": "./dist/extract.d.ts",
+			"default": "./dist/extract.js"
+		},
 		"./testing": {
 			"types": "./dist/testing.d.ts",
 			"default": "./dist/testing.js"
@@ -41,6 +45,7 @@
 	"keywords": [
 		"llm",
 		"classification",
+		"extraction",
 		"decision",
 		"zod",
 		"openai",

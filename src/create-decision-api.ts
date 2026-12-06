@@ -23,6 +23,12 @@ import {
 	type DecisionQuestion,
 	matchesQuestion
 } from './questions.ts'
+import {
+	messageOf,
+	postWithRetry,
+	runHook,
+	TransportError
+} from './transport.ts'
 
 /**
  * Jev answers `400 max_tokens_exceeded` past roughly 32.5k input tokens (96k
@@ -39,15 +45,6 @@ export const DECISION_MAX_REQUEST_CHARS = 90_000
  * questions): past it the caller is better served by its own fallback.
  */
 const DEFAULT_TIMEOUT_MS = 4_000
-
-/** Retried once: the providers' own guidance for these is to back off and retry. */
-const RETRYABLE_STATUSES = new Set([429, 500, 502, 503, 504, 529])
-const RETRY_DELAY_MS = 250
-/**
- * A provider asking for a longer pause (`Retry-After`) will not be ready within
- * this call's budget: failing now beats paying for a doomed retry.
- */
-const MAX_RETRY_DELAY_MS = 2_000
 
 /** What one answered call cost; `costUsd` is priced from `DECISION_MODELS`. */
 export type DecisionUsage<Model extends DecisionModel = DecisionModel> = {
@@ -120,13 +117,6 @@ export class DecisionError extends Error {
 		this.name = 'DecisionError'
 		this.provider = DECISION_MODELS[model].provider
 	}
-}
-
-const KIND_BY_STATUS: Partial<Record<number, DecisionErrorKind>> = {
-	401: 'unauthorized',
-	402: 'out-of-credits',
-	403: 'unauthorized',
-	429: 'rate-limited'
 }
 
 /** Sends one request. Replace it to route calls through your own budget or proxy. */
@@ -340,8 +330,14 @@ export function createDecisionApi<
 		let sent: { text: string; attempts: number }
 		try {
 			sent = await postWithRetry({
-				send,
-				model,
+				send: (request, attempt, signal) =>
+					send(request, {
+						model,
+						provider: DECISION_MODELS[model].provider,
+						attempt,
+						signal
+					}),
+				label: model,
 				request: buildDecisionRequest(
 					model,
 					{ state, questions, media: [...media.values()] },
@@ -352,8 +348,17 @@ export function createDecisionApi<
 				attemptTimeoutMs: attemptTimeoutMs ?? options.attemptTimeoutMs
 			})
 		} catch (error) {
-			if (error instanceof DecisionError) return report(error)
-			return fail('request-failed', messageOf(error))
+			if (!(error instanceof TransportError)) {
+				return fail('request-failed', messageOf(error))
+			}
+			const failure = new DecisionError(
+				error.kind,
+				model,
+				error.message,
+				error.status
+			)
+			failure.attempts = error.attempts
+			return report(failure)
 		}
 		const failAfterSend = (kind: DecisionErrorKind, message: string) => {
 			const error = new DecisionError(kind, model, message)
@@ -430,176 +435,16 @@ export function createDecisionApi<
 		if (!registerUsage) return
 		if (usage.inputTokens <= 0 && usage.outputTokens <= 0) return
 
-		// One path for a hook that throws and one that rejects.
-		Promise.resolve()
-			.then(() => registerUsage(usage, context))
-			.catch((error: unknown) => {
+		runHook(
+			() => registerUsage(usage, context),
+			(error) => {
 				const failure = new DecisionError(
 					'usage-failed',
 					usage.model,
 					messageOf(error)
 				)
 				options.onError?.(failure, context)
-			})
-	}
-}
-
-/**
- * The body of the first OK response and how many requests it took. One
- * deadline (`timeoutMs`) bounds every attempt, the pause between them and the
- * body read. A retryable status, a transport error or an abandoned attempt
- * (`attemptTimeoutMs`) is retried once, when the deadline leaves time for it.
- */
-async function postWithRetry(input: {
-	send: DecisionFetch
-	model: DecisionModel
-	request: ReturnType<typeof buildDecisionRequest>
-	signal: AbortSignal | undefined
-	timeoutMs: number
-	attemptTimeoutMs: number | undefined
-}): Promise<{ text: string; attempts: number }> {
-	const provider = DECISION_MODELS[input.model].provider
-	const endsAt = Date.now() + input.timeoutMs
-	let attempts = 0
-	const failure = (
-		kind: DecisionErrorKind,
-		message: string,
-		status?: number
-	) => {
-		const error = new DecisionError(kind, input.model, message, status)
-		error.attempts = attempts
-		return error
-	}
-	const timedOut = () =>
-		failure('timeout', `No answer within ${input.timeoutMs} ms`)
-
-	for (let attempt = 0; ; attempt++) {
-		if (input.signal?.aborted) throw failure('aborted', 'Aborted by the caller')
-		const remainingMs = endsAt - Date.now()
-		if (remainingMs <= 0) throw timedOut()
-		const canRetry = attempt === 0
-
-		const attemptMs = Math.min(
-			input.attemptTimeoutMs ?? remainingMs,
-			remainingMs
+			}
 		)
-		const timeout = AbortSignal.timeout(attemptMs)
-		const { signal, release } = linkSignals(timeout, input.signal)
-		attempts += 1
-		let delayMs = RETRY_DELAY_MS
-		try {
-			const response = await input.send(
-				{
-					url: input.request.url,
-					init: {
-						method: 'POST',
-						headers: input.request.headers,
-						body: input.request.body,
-						// React Native's fetch types declare an AbortSignal of their own.
-						signal: signal as unknown as NonNullable<RequestInit['signal']>
-					}
-				},
-				{ model: input.model, provider, attempt, signal }
-			)
-			if (response.ok) return { text: await response.text(), attempts }
-
-			delayMs = retryDelayMs(response)
-			if (
-				!canRetry ||
-				!RETRYABLE_STATUSES.has(response.status) ||
-				delayMs > MAX_RETRY_DELAY_MS ||
-				delayMs >= endsAt - Date.now()
-			) {
-				const body = (await response.text()).slice(0, 200)
-				throw failure(
-					kindOf(response.status, body),
-					`${input.model} ${response.status}: ${body}`,
-					response.status
-				)
-			}
-			// An unread body holds its connection until garbage collection.
-			await response.body?.cancel().catch(() => {})
-		} catch (error) {
-			if (error instanceof DecisionError) throw error
-			if (input.signal?.aborted) throw failure('aborted', messageOf(error))
-			if (timeout.aborted) {
-				// The deadline itself, or the last attempt: nothing left to try.
-				if (attemptMs >= remainingMs || !canRetry) throw timedOut()
-				continue
-			}
-			if (!canRetry || RETRY_DELAY_MS >= endsAt - Date.now()) {
-				throw failure('request-failed', messageOf(error))
-			}
-		} finally {
-			release()
-		}
-		await pause(delayMs, input.signal).catch(() => {
-			throw failure('aborted', 'Aborted by the caller')
-		})
-	}
-}
-
-/** The kind a refused response maps to; anything unlisted is `request-failed`. */
-function kindOf(status: number, body: string): DecisionErrorKind {
-	if (status === 413 || (status === 400 && /max_tokens_exceeded/.test(body))) {
-		return 'request-too-large'
-	}
-	// Gemini answers a bad key with 400 rather than 401.
-	if (status === 400 && /API key not valid|API_KEY_INVALID/.test(body)) {
-		return 'unauthorized'
-	}
-	return KIND_BY_STATUS[status] ?? 'request-failed'
-}
-
-/** Waits `ms`, or rejects as soon as `signal` aborts. */
-function pause(ms: number, signal: AbortSignal | undefined) {
-	return new Promise<void>((resolve, reject) => {
-		if (signal?.aborted) return reject(signal.reason)
-		const timer = setTimeout(done, ms)
-		signal?.addEventListener('abort', done, { once: true })
-		function done() {
-			clearTimeout(timer)
-			signal?.removeEventListener('abort', done)
-			if (signal?.aborted) reject(signal.reason)
-			else resolve()
-		}
-	})
-}
-
-/** The pause a response asks for, in seconds or as a date; our own without one. */
-function retryDelayMs(response: Response) {
-	const header = response.headers.get('retry-after')?.trim()
-	if (!header) return RETRY_DELAY_MS
-	const seconds = Number(header)
-	const ms = Number.isFinite(seconds)
-		? seconds * 1000
-		: Date.parse(header) - Date.now()
-	return Number.isNaN(ms) ? RETRY_DELAY_MS : Math.max(0, ms)
-}
-
-function messageOf(error: unknown) {
-	return error instanceof Error ? error.message : String(error)
-}
-
-/**
- * The timeout plus the caller's signal, whichever fires first. Combined by hand
- * rather than with `AbortSignal.any`, which older DOM libs (React Native's
- * among them) do not declare. `release` unhooks the caller's signal, which may
- * outlive every call made with it.
- */
-function linkSignals(timeout: AbortSignal, signal: AbortSignal | undefined) {
-	if (!signal) return { signal: timeout, release: () => {} }
-
-	const controller = new AbortController()
-	const abort = () => controller.abort()
-	if (timeout.aborted || signal.aborted) abort()
-	timeout.addEventListener('abort', abort, { once: true })
-	signal.addEventListener('abort', abort, { once: true })
-	return {
-		signal: controller.signal,
-		release: () => {
-			timeout.removeEventListener('abort', abort)
-			signal.removeEventListener('abort', abort)
-		}
 	}
 }

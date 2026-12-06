@@ -1,6 +1,6 @@
 # decision-api
 
-One client for decision models: models that answer typed questions with calibrated probabilities instead of text. It speaks TypeSafe's Jev, Cloudflare's Clef and Clef-flash (Workers AI), OpenAI's gpt-6-luna, Google's `gemini-decision-1` (Gemini API) and the decision models on OpenRouter (such as `microsoft/microsoft-decision-1` and `typesafe/jev-1.13`), and returns the same answer shape from all of them. Jev also reads images; Gemini reads images, video, audio and PDFs. It depends only on `zod`.
+One client for decision models: models that answer typed questions with calibrated probabilities instead of text. It speaks TypeSafe's Jev, Cloudflare's Clef and Clef-flash (Workers AI), OpenAI's gpt-6-luna, Google's `gemini-decision-1` (Gemini API) and the decision models on OpenRouter (such as `microsoft/microsoft-decision-1` and `typesafe/jev-1.13`), and returns the same answer shape from all of them. Jev also reads images; Gemini reads images, video, audio and PDFs. For values rather than judgments (spans, numbers, dates, estimates), see [Extraction](#extraction). It depends only on `zod`.
 
 ```sh
 npm install decision-api
@@ -168,6 +168,42 @@ const answers = await decide(
 - **Every kind in the call must be readable.** TypeScript only accepts a model that reads all of them, and a call whose types don't show them answers `null` with `media-unsupported` (or `images-unsupported` for an image) instead of sending.
 - **Allow the time.** Video frames and PDF pages count as image tokens, and a long file takes longer than the default 4 s `timeoutMs`.
 - **They travel like Gemini's images**: in its input after the state, each under its reference (see [Images](#images)).
+
+## Extraction
+
+`decision-api/extract` reads typed values out of text, images and PDFs, where `decide` puts probabilities on a fixed set of answers. It calls Cloudflare's [Clairic Flash](https://developers.cloudflare.com/workers-ai/models/clairic-flash/) on Workers AI with the same Cloudflare key, and answers `null` or `extract.result()` just as `decide` does, with `registerUsage`, `onError`, `fetch`, `timeoutMs` (default 10 s) and `attemptTimeoutMs`.
+
+```ts
+import { createExtractApi, pdf } from 'decision-api/extract'
+
+const extract = createExtractApi({
+	keys: { cloudflare: { apiToken: '…', accountId: '…' } },
+	registerUsage: (usage, context: { customerId: string }) => {}
+})
+
+const answers = await extract({
+	state: 'Invoice INV-2291, issued 2026-09-02, net 30. 4 pallets at $250, shipping $80.',
+	fields: {
+		invoice_number: { type: 'text' },
+		due_date: { type: 'date' },
+		total: { type: 'number', decimals: 2, unit: 'USD' },
+		currency: { type: 'enum', enum: ['usd', 'eur'] },
+		days_to_pay: { type: 'estimate', min: 0, max: 120, step: 1 }
+	},
+	referenceDate: '2026-12-06',
+	customerId: 'c_1'
+})
+
+answers?.invoice_number.value // string | null, with its span in the state
+answers?.currency.value // 'usd' | 'eur' | null
+answers?.days_to_pay.median // number, with p10 and p90
+```
+
+- **Fields are Clairic's own.** `text`, `number`, `compute`, `date`, `time`, `datetime`, `duration`, `boolean`, `enum`, `object`, `list`, `estimate` and `forecast`, with their options as [its input schema](https://developers.cloudflare.com/workers-ai/models/clairic-flash/schema-input.json) names them (`source_only`, `null_threshold`, `max_items`…). Answers are passed through as [its output schema](https://developers.cloudflare.com/workers-ai/models/clairic-flash/schema-output.json) writes them, typed from each field: `value`, `confidence`, and per type `span`, `guess`, `p_null` or an estimate's `median`, `p10` and `p90`.
+- **`value` is `null` when the input does not settle it**, or when a generated answer fails its spec (`valid: false`), even with `nullable: false`. `result()` adds `truncated`, true when any generated answer is invalid or incomplete.
+- **Images and PDFs go beside the state**, not inside it: `images` (from `image()`) and `documents` (from `pdf()`), at most 4 of each, and pages plus images at most 4 in all. Clairic fetches no URLs, so a `pdf({ uri })` answers `null` with `media-unsupported`.
+- **Priced per pass.** $0.10 per million input tokens and free output, but each `text` field takes a decode pass of its own and every pass bills the whole state and every image again; `usage.passes` and `usage.inputTokens` count them all.
+- **Research preview, untried here.** Cloudflare calls Clairic Flash early research; its fields and answers may change. This client was built from Cloudflare's published schemas and has not yet been tried against the real API, so check the answers of your first calls (estimates and forecasts most of all) before relying on them.
 
 ## Testing
 
