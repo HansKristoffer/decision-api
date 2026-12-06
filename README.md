@@ -203,7 +203,7 @@ answers?.days_to_pay.median // number, with p10 and p90
 - **`value` is `null` when the input does not settle it**, or when a generated answer fails its spec (`valid: false`), even with `nullable: false`. `result()` adds `truncated`, true when any generated answer is invalid or incomplete.
 - **Images and PDFs go beside the state**, not inside it: `images` (from `image()`) and `documents` (from `pdf()`), at most 4 of each, and pages plus images at most 4 in all. Clairic fetches no URLs, so a `pdf({ uri })` answers `null` with `media-unsupported`.
 - **Priced per pass.** $0.10 per million input tokens and free output, but each `text` field takes a decode pass of its own and every pass bills the whole state and every image again; `usage.passes` and `usage.inputTokens` count them all.
-- **Research preview.** Cloudflare calls Clairic Flash early research; its fields and answers may change.
+- **Research preview, untried here.** Cloudflare calls Clairic Flash early research; its fields and answers may change. This client was built from Cloudflare's published schemas and has not yet been tried against the real API, so check the answers of your first calls (estimates and forecasts most of all) before relying on them.
 
 ## Testing
 
