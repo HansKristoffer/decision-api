@@ -1,5 +1,12 @@
 # Changelog
 
+## [2.2.0](https://github.com/HansKristoffer/decision-api/compare/v2.1.1...v2.2.0) (2026-12-06)
+
+
+### Features
+
+* add decision-api/extract for Cloudflare Clairic Flash ([#15](https://github.com/HansKristoffer/decision-api/issues/15)) ([fac84ba](https://github.com/HansKristoffer/decision-api/commit/fac84baa226231bef79f337f83670e3383d551e9))
+
 ## [2.1.1](https://github.com/HansKristoffer/decision-api/compare/v2.1.0...v2.1.1) (2026-11-14)
 
 
